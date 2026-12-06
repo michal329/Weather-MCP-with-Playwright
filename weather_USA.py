@@ -1,6 +1,10 @@
+import os
 from typing import Any
 import httpx
+from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
+
+load_dotenv()  # MCP stdio servers get a minimal environment, so read .env here
 
 mcp = FastMCP("weather-USA")
 
@@ -11,10 +15,10 @@ USER_AGENT = "weather-app/1.0"
 async def make_nws_request(url: str) -> dict[str, Any] | None:
     """Make a request to the NWS API with proper error handling."""
     headers = {"User-Agent": USER_AGENT, "Accept": "application/geo+json"}
-    # Netfree SSL
-    transport = httpx.AsyncHTTPTransport(verify=False)
-    
-    async with httpx.AsyncClient(transport=transport) as client:
+    # SSL_VERIFY=false is only for networks that intercept TLS (e.g. a filtering proxy).
+    verify = os.getenv("SSL_VERIFY", "true").lower() != "false"
+
+    async with httpx.AsyncClient(verify=verify) as client:
         try:
             response = await client.get(url, headers=headers, timeout=30.0)
             response.raise_for_status()
@@ -24,7 +28,7 @@ async def make_nws_request(url: str) -> dict[str, Any] | None:
 
 
 def format_alert(feature: dict) -> str:
-    """Format an alert feature into a readbale string"""
+    """Format an alert feature into a readable string"""
     props = feature["properties"]
     return f"""
 Event: {props.get("event", "Unknown")}
@@ -81,7 +85,7 @@ async def get_forecast_in_USA(latitude: float, longitude: float) -> str:
     for period in periods[:5]:
         forecast = f"""
         {period["name"]}:
-        Temperture:{period["temperature"]}°{period["temperatureUnit"]}
+        Temperature:{period["temperature"]}°{period["temperatureUnit"]}
         Wind: {period["windSpeed"]}  {period["windDirection"]}
         Forecast:{period["detailedForecast"]}
         """

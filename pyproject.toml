@@ -1,12 +1,12 @@
 [project]
-name = "mcp-client"
+name = "weather-mcp"
 version = "0.1.0"
-description = "Add your description here"
+description = "LLM chat host that calls two MCP weather tool servers (US National Weather Service API, Israel forecast via Playwright)"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "anthropic>=0.95.0",
-    "mcp>=1.27.0",
+    "mcp>=1.27.0,<2",
     "python-dotenv>=1.2.2",
     "playwright>=1.44.0",
 ]

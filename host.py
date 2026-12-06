@@ -1,4 +1,5 @@
 import asyncio
+import os
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -17,10 +18,9 @@ class ChatHost:
         self.tool_clients: dict[str, tuple[MCPClient, str]] = {}
         self.clients_connected = False
         self.exit_stack = AsyncExitStack()
-        # self.anthropic = Anthropic()
-        # For Netfree
-        transport = httpx.HTTPTransport(verify=False)
-        self.anthropic = Anthropic(http_client=httpx.Client(transport=transport))
+        # SSL_VERIFY=false is only for networks that intercept TLS (e.g. a filtering proxy).
+        verify = os.getenv("SSL_VERIFY", "true").lower() != "false"
+        self.anthropic = Anthropic(http_client=httpx.Client(verify=verify))
 
     async def connect_mcp_clients(self):
         """Connect all configured MCP clients once."""
