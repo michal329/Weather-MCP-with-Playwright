@@ -11,6 +11,19 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Upper bound on model calls per query, so a model that keeps calling tools cannot loop forever.
+DEFAULT_MAX_AGENT_STEPS = 10
+
+
+def read_max_agent_steps() -> int:
+    """Read MAX_AGENT_STEPS from the environment, falling back to the default."""
+    raw = os.getenv("MAX_AGENT_STEPS", "")
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_AGENT_STEPS
+    return value if value > 0 else DEFAULT_MAX_AGENT_STEPS
+
 
 class ChatHost:
     def __init__(self):
@@ -21,6 +34,7 @@ class ChatHost:
         # SSL_VERIFY=false is only for networks that intercept TLS (e.g. a filtering proxy).
         verify = os.getenv("SSL_VERIFY", "true").lower() != "false"
         self.anthropic = Anthropic(http_client=httpx.Client(verify=verify))
+        self.max_agent_steps = read_max_agent_steps()
 
     async def connect_mcp_clients(self):
         """Connect all configured MCP clients once."""
@@ -72,13 +86,46 @@ class ChatHost:
         return available_tools
 
 
+    async def run_tool(self, tool_name: str, tool_args: dict[str, Any], tool_use_id: str) -> dict[str, Any]:
+        """Call one tool and build its tool_result block.
+
+        Failures are returned to the model as an error result instead of being raised,
+        so the model can correct its call or explain the problem to the user.
+        """
+        def error_result(message: str) -> dict[str, Any]:
+            return {
+                "type": "tool_result",
+                "tool_use_id": tool_use_id,
+                "content": message,
+                "is_error": True,
+            }
+
+        if tool_name not in self.tool_clients:
+            return error_result(f"Unknown tool: {tool_name}")
+
+        client, original_tool_name = self.tool_clients[tool_name]
+        if client.session is None:
+            return error_result(f"MCP server {client.client_name} is not connected")
+
+        try:
+            result = await client.session.call_tool(original_tool_name, tool_args)
+        except Exception as e:
+            return error_result(f"Tool {tool_name} failed: {e}")
+
+        return {
+            "type": "tool_result",
+            "tool_use_id": tool_use_id,
+            "content": result.content,
+            "is_error": bool(result.isError),
+        }
+
     async def process_query(self, query: str) -> str:
         """Process a query using Claude and available tools"""
         messages = [{"role": "user", "content": query}]
         available_tools = await self.get_available_tools()
         final_text = []
 
-        while True:
+        for _ in range(self.max_agent_steps):
             response = self.anthropic.messages.create(
                 model="claude-haiku-4-5",
                 max_tokens=1000,
@@ -104,22 +151,11 @@ class ChatHost:
                 tool_name = content.name
                 tool_args = content.input
 
-                if tool_name not in self.tool_clients:
-                    raise RuntimeError(f"Unknown tool requested by model: {tool_name}")
-
-                client, original_tool_name = self.tool_clients[tool_name]
-                if client.session is None:
-                    raise RuntimeError(f"MCP client {client.client_name} is not connected")
-
-                result = await client.session.call_tool(original_tool_name, tool_args)
                 final_text.append(f"[Calling tool {tool_name} with args {tool_args}]")
-                tool_results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": content.id,
-                        "content": result.content,
-                    }
-                )
+                tool_result = await self.run_tool(tool_name, tool_args, content.id)
+                if tool_result["is_error"] and isinstance(tool_result["content"], str):
+                    final_text.append(f"[Tool error: {tool_result['content']}]")
+                tool_results.append(tool_result)
 
             messages.append({
                 "role": "assistant",
@@ -127,13 +163,17 @@ class ChatHost:
             })
 
             if not saw_tool_use:
-                break
+                return "\n".join(final_text)
 
             messages.append({
                 "role": "user",
                 "content": tool_results
             })
 
+        final_text.append(
+            f"[Stopped after {self.max_agent_steps} steps without a final answer. "
+            "Try a more specific question, or raise MAX_AGENT_STEPS.]"
+        )
         return "\n".join(final_text)
     
     async def chat_loop(self):
