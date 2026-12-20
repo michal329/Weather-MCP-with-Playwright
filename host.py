@@ -110,7 +110,9 @@ class ChatHost:
         try:
             result = await client.session.call_tool(original_tool_name, tool_args)
         except Exception as e:
-            return error_result(f"Tool {tool_name} failed: {e}")
+            # Include the exception type: some errors (e.g. TimeoutError) have an empty message.
+            detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+            return error_result(f"Tool {tool_name} failed: {detail}")
 
         return {
             "type": "tool_result",
